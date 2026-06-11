@@ -10,6 +10,9 @@ const TIER_LABEL = { white: "白", gray: "灰", black: "黑" };
 let activeTier = localStorage.getItem("activeTier") || "white";
 const noteSaveTimers = new Map();
 const noteLastSaved = new Map();
+const refreshState = new Map();
+const refreshDoneUntil = new Map();
+let refreshAllActive = false;
 
 function gitStatusPill(p) {
   if (!p.has_git) {
@@ -49,16 +52,90 @@ function el(tag, cls, text) {
   return e;
 }
 
-function formatRefreshResult(r) {
-  if (!r) return "";
-  const parts = [
-    `会话 ${r.sessions_found ?? 0}`,
-    `新消息 ${r.new_messages ?? 0}`,
-    r.summary_updated ? "摘要已更新" : "摘要未变",
-  ];
-  if (r.llm_error) parts.push(`LLM: ${r.llm_error}`);
-  if (r.sources?.length) parts.push(`来源: ${r.sources.join(",")}`);
-  return parts.join(" | ");
+function formatRefreshDone(r) {
+  if (!r) return "已是最新";
+  if (r.llm_error) return "刷新完成（LLM 异常）";
+  if ((r.new_messages ?? 0) > 0 || r.summary_updated) return "已更新至最新";
+  return "已是最新";
+}
+
+function getRefreshPill(projectId) {
+  const state = refreshState.get(projectId);
+  if (!state) return null;
+  if (state.status === "refreshing") {
+    return { cls: "refresh-active", label: state.step || "刷新中…" };
+  }
+  if (state.status === "done" && Date.now() < (refreshDoneUntil.get(projectId) || 0)) {
+    return { cls: "refresh-done", label: state.message || "已是最新" };
+  }
+  if (state.status === "error" && Date.now() < (refreshDoneUntil.get(projectId) || 0)) {
+    return { cls: "refresh-error", label: state.message || "刷新失败" };
+  }
+  return null;
+}
+
+function setRefreshStep(projectId, step) {
+  const prev = refreshState.get(projectId);
+  if (prev?.status === "refreshing") {
+    refreshState.set(projectId, { ...prev, step });
+    updateRefreshPillInDom(projectId);
+  }
+}
+
+function updateRefreshPillInDom(projectId) {
+  const card = document.querySelector(`.card[data-project-id="${projectId}"]`);
+  if (!card) return;
+  const pill = getRefreshPill(projectId);
+  const existing = card.querySelector(".pill.refresh-active, .pill.refresh-done, .pill.refresh-error");
+  if (existing) existing.remove();
+  if (!pill) return;
+  const headerLeft = card.querySelector(".card-header-left");
+  if (headerLeft) headerLeft.appendChild(el("span", `pill ${pill.cls}`, pill.label));
+}
+
+async function refreshProject(projectId, refreshBtn) {
+  if (refreshState.get(projectId)?.status === "refreshing") return;
+
+  refreshState.set(projectId, { status: "refreshing", step: "扫描会话…" });
+  updateRefreshPillInDom(projectId);
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = "…";
+  }
+  const card = document.querySelector(`.card[data-project-id="${projectId}"]`);
+  if (card) card.classList.add("refreshing");
+
+  const stepTimer = setInterval(() => {
+    const s = refreshState.get(projectId);
+    if (s?.status !== "refreshing") return;
+    const steps = ["扫描会话…", "读取 Git…", "生成摘要…", "合并进展…"];
+    const idx = steps.indexOf(s.step);
+    setRefreshStep(projectId, steps[(idx + 1) % steps.length]);
+  }, 1200);
+
+  try {
+    setRefreshStep(projectId, "生成摘要…");
+    const r = await api(`/api/projects/${projectId}/refresh`, { method: "POST" });
+    refreshState.set(projectId, {
+      status: "done",
+      message: formatRefreshDone(r),
+      result: r,
+    });
+    refreshDoneUntil.set(projectId, Date.now() + 6000);
+  } catch (err) {
+    refreshState.set(projectId, {
+      status: "error",
+      message: String(err.message || err).slice(0, 30),
+    });
+    refreshDoneUntil.set(projectId, Date.now() + 5000);
+  } finally {
+    clearInterval(stepTimer);
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = "刷新";
+    }
+    await loadProjects();
+  }
 }
 
 function setupNoteEditor(projectId, textarea, statusEl, initialNote) {
@@ -90,57 +167,28 @@ function setupNoteEditor(projectId, textarea, statusEl, initialNote) {
   textarea.addEventListener("blur", save);
 }
 
-function renderProjectCard(p) {
-  const card = el("div", "card");
-  if (p.needs_focus) card.classList.add("focus");
-  if (p.git && p.git.needs_commit_reminder) card.classList.add("reminder");
+const FAILURE_SUMMARY_MARKERS = ["摘要生成失败", "尚未配置 LLM", "摘要解析失败"];
 
-  const body = el("div", "card-body");
-  const main = el("div", "card-main");
+function isFailureSummary(text) {
+  return text && FAILURE_SUMMARY_MARKERS.some((m) => text.includes(m));
+}
 
-  const header = el("div", "card-header");
-  header.appendChild(el("span", "card-title", p.name));
-  const gitPill = gitStatusPill(p);
-  header.appendChild(el("span", `pill ${gitPill.cls}`, gitPill.label));
-  if (p.needs_focus) header.appendChild(el("span", "pill warn", "需关注"));
-  header.appendChild(
-    el(
-      "span",
-      `pill ${p.is_session_active ? "active" : "idle"}`,
-      p.is_session_active ? "活跃会话" : "无活跃"
-    )
-  );
-  main.appendChild(header);
-
-  const meta = el("div", "meta");
-  meta.innerHTML = `<span class="path">${p.path}</span>`;
-  if (p.has_git && p.git) {
-    meta.innerHTML += `<br>分支: ${p.git.branch || "?"}`;
-    if (p.git.last_commit_msg) {
-      meta.innerHTML += ` | 最近提交: ${p.git.last_commit_msg.slice(0, 50)}`;
-    }
-  } else if (p.has_git) {
-    meta.innerHTML += `<br><span class="muted">Git 信息待刷新</span>`;
+function recentImplementationItems(p) {
+  if (p.summary?.recent_implementations?.length) {
+    return p.summary.recent_implementations.slice(0, 3).map((t) => String(t));
   }
-  main.appendChild(meta);
-
-  const block = el("div", "summary-block");
-  if (p.summary?.progress_summary) {
-    block.appendChild(el("strong", null, "最近进展"));
-    block.appendChild(el("p", "progress-text", p.summary.progress_summary));
-  } else {
-    block.appendChild(el("div", "muted", "暂无 LLM 摘要 — 请配置 LLM 后点「刷新」"));
+  const legacy = p.summary?.progress_summary;
+  if (legacy && !isFailureSummary(legacy)) {
+    return [legacy];
   }
-  if (p.summary?.in_progress?.length) {
-    block.appendChild(el("strong", null, "进行中"));
-    const ul = el("ul");
-    p.summary.in_progress.slice(0, 3).forEach((t) => ul.appendChild(el("li", null, t)));
-    block.appendChild(ul);
-  }
-  main.appendChild(block);
+  return [];
+}
 
-  const actions = el("div", "card-actions");
+function buildCardActions(p) {
+  const actions = el("div", "card-header-actions");
+
   const lifecycleSelect = document.createElement("select");
+  lifecycleSelect.className = "compact-select";
   LIFECYCLES.forEach(({ v, l }) => {
     const o = document.createElement("option");
     o.value = v;
@@ -153,17 +201,18 @@ function renderProjectCard(p) {
       method: "PATCH",
       body: JSON.stringify({ lifecycle: lifecycleSelect.value }),
     }).then(loadProjects);
+  actions.appendChild(lifecycleSelect);
 
-  const focusBtn = el("button", null, p.needs_focus ? "取消关注" : "需关注");
+  const focusBtn = el("button", "btn-sm", p.needs_focus ? "取消关注" : "需关注");
   focusBtn.onclick = () =>
     api(`/api/projects/${p.id}`, {
       method: "PATCH",
       body: JSON.stringify({ needs_focus: !p.needs_focus }),
     }).then(loadProjects);
+  actions.appendChild(focusBtn);
 
-  const tierDiv = el("div", "tier-actions");
   ["white", "gray", "black"].forEach((t) => {
-    const b = el("button", null, TIER_LABEL[t]);
+    const b = el("button", "btn-sm", TIER_LABEL[t]);
     if (p.tier === t) b.disabled = true;
     b.onclick = () =>
       api(`/api/projects/${p.id}`, {
@@ -174,28 +223,89 @@ function renderProjectCard(p) {
         localStorage.setItem("activeTier", t);
         loadProjects();
       });
-    tierDiv.appendChild(b);
+    actions.appendChild(b);
   });
 
-  const refreshBtn = el("button", null, "刷新");
-  refreshBtn.onclick = async () => {
-    await api(`/api/projects/${p.id}/refresh`, { method: "POST" });
-    loadProjects();
-  };
-
-  const dirBtn = el("button", null, "目录");
-  dirBtn.onclick = () => api(`/api/projects/${p.id}/open-dir`, { method: "POST" });
-
-  const termBtn = el("button", null, "终端");
-  termBtn.onclick = () => api(`/api/projects/${p.id}/open-terminal`, { method: "POST" });
-
-  actions.appendChild(lifecycleSelect);
-  actions.appendChild(focusBtn);
-  actions.appendChild(tierDiv);
+  const refreshBtn = el("button", "btn-sm", "刷新");
+  if (refreshState.get(p.id)?.status === "refreshing") {
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = "…";
+  }
+  refreshBtn.onclick = () => refreshProject(p.id, refreshBtn);
   actions.appendChild(refreshBtn);
+
+  const dirBtn = el("button", "btn-sm", "目录");
+  dirBtn.onclick = () => api(`/api/projects/${p.id}/open-dir`, { method: "POST" });
   actions.appendChild(dirBtn);
+
+  const termBtn = el("button", "btn-sm", "终端");
+  termBtn.onclick = () => api(`/api/projects/${p.id}/open-terminal`, { method: "POST" });
   actions.appendChild(termBtn);
-  main.appendChild(actions);
+
+  return actions;
+}
+
+function renderProjectCard(p) {
+  const card = el("div", "card");
+  card.dataset.projectId = String(p.id);
+  if (p.needs_focus) card.classList.add("focus");
+  if (p.git && p.git.needs_commit_reminder) card.classList.add("reminder");
+  if (refreshState.get(p.id)?.status === "refreshing") card.classList.add("refreshing");
+
+  const body = el("div", "card-body");
+  const main = el("div", "card-main");
+
+  const header = el("div", "card-header");
+  const headerLeft = el("div", "card-header-left");
+  headerLeft.appendChild(el("span", "card-title", p.name));
+  const gitPill = gitStatusPill(p);
+  headerLeft.appendChild(el("span", `pill ${gitPill.cls}`, gitPill.label));
+  headerLeft.appendChild(
+    el(
+      "span",
+      `pill ${p.is_session_active ? "active" : "idle"}`,
+      p.is_session_active ? "活跃会话" : "无活跃"
+    )
+  );
+  const refreshPill = getRefreshPill(p.id);
+  if (refreshPill) {
+    headerLeft.appendChild(el("span", `pill ${refreshPill.cls}`, refreshPill.label));
+  }
+  header.appendChild(headerLeft);
+  header.appendChild(buildCardActions(p));
+  main.appendChild(header);
+
+  if (p.has_git && p.git) {
+    const meta = el("div", "meta");
+    let line = `分支: ${p.git.branch || "?"}`;
+    if (p.git.last_commit_msg) {
+      line += ` | 最近提交: ${p.git.last_commit_msg}`;
+    }
+    meta.textContent = line;
+    main.appendChild(meta);
+  } else if (p.has_git) {
+    const meta = el("div", "meta");
+    meta.appendChild(el("span", "muted", "Git 信息待刷新"));
+    main.appendChild(meta);
+  }
+
+  const block = el("div", "summary-block");
+  const implItems = recentImplementationItems(p);
+  if (implItems.length) {
+    block.appendChild(el("strong", null, "最近进展"));
+    const ol = el("ol", "progress-list");
+    implItems.forEach((text) => ol.appendChild(el("li", null, text)));
+    block.appendChild(ol);
+  } else {
+    block.appendChild(el("div", "muted", "暂无 LLM 摘要 — 请配置 LLM 后点「刷新」"));
+  }
+  if (p.summary?.in_progress?.length) {
+    block.appendChild(el("strong", null, "进行中"));
+    const ul = el("ul");
+    p.summary.in_progress.slice(0, 3).forEach((t) => ul.appendChild(el("li", null, t)));
+    block.appendChild(ul);
+  }
+  main.appendChild(block);
 
   const notePanel = el("div", "card-note");
   const noteLabel = document.createElement("label");
@@ -343,8 +453,32 @@ document.getElementById("btn-scan").onclick = async () => {
 };
 
 document.getElementById("btn-refresh-all").onclick = async () => {
-  await api("/api/refresh", { method: "POST" });
-  loadProjects();
+  if (refreshAllActive) return;
+  const btn = document.getElementById("btn-refresh-all");
+  refreshAllActive = true;
+  btn.disabled = true;
+  btn.textContent = "全部刷新中…";
+  try {
+    const projects = await api("/api/projects");
+    const white = projects.filter((p) => p.tier === "white");
+    for (const p of white) {
+      refreshState.set(p.id, { status: "refreshing", step: "批量刷新…" });
+    }
+    await loadProjects();
+    await api("/api/refresh", { method: "POST" });
+    const now = Date.now() + 6000;
+    white.forEach((p) => {
+      refreshState.set(p.id, { status: "done", message: "已是最新" });
+      refreshDoneUntil.set(p.id, now);
+    });
+  } catch (err) {
+    alert(String(err.message || err));
+  } finally {
+    refreshAllActive = false;
+    btn.disabled = false;
+    btn.textContent = "全部刷新";
+    await loadProjects();
+  }
 };
 
 async function addScanRoot(path) {

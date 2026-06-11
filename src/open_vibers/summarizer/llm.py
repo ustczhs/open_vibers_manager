@@ -10,7 +10,12 @@ import httpx
 from open_vibers.config import AppConfig, get_config
 from open_vibers.db import Database, get_db
 from open_vibers.models import Lifecycle, ProjectSummary, Settings
-from open_vibers.summarizer.prompt import SUMMARY_SYSTEM_PROMPT, build_user_prompt
+from open_vibers.summarizer.prompt import (
+    COMPRESS_IMPLEMENTATIONS_SYSTEM_PROMPT,
+    SUMMARY_SYSTEM_PROMPT,
+    build_compress_user_prompt,
+    build_user_prompt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +26,62 @@ def is_failure_progress_summary(text: str | None) -> bool:
     if not text:
         return False
     return any(marker in text for marker in _FAILURE_SUMMARY_MARKERS)
+
+
+def normalize_implementations(
+    items: list | None,
+    *,
+    fallback_summary: str | None = None,
+) -> list[str]:
+    out: list[str] = []
+    for item in items or []:
+        text = str(item).strip()
+        if not text:
+            continue
+        out.append(text)
+        if len(out) >= 3:
+            break
+    if not out and fallback_summary:
+        text = fallback_summary.strip()
+        if text and not is_failure_progress_summary(text):
+            out.append(text)
+    return out
+
+
+def merge_implementation_candidates(
+    old: ProjectSummary,
+    new: ProjectSummary,
+    *,
+    limit: int = 8,
+) -> list[str]:
+    """累积新旧实现记录，新内容优先，去重后供压缩。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in (
+        list(new.recent_implementations)
+        + list(new.completed)
+        + list(old.recent_implementations)
+    ):
+        text = str(item).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def has_valid_progress(summary: ProjectSummary | None) -> bool:
+    if not summary:
+        return False
+    if summary.recent_implementations:
+        return True
+    if summary.progress_summary and not is_failure_progress_summary(
+        summary.progress_summary
+    ):
+        return True
+    return False
 
 
 def normalize_llm_base_url(base_url: str) -> str:
@@ -137,15 +198,19 @@ class LLMSummarizer:
             except ValueError:
                 lifecycle_enum = None
         progress = (data.get("progress_summary") or "").strip()
-        # 兼容旧 schema 的 recent_features，但不用于展示对话
-        if not progress and data.get("recent_features"):
-            progress = "；".join(str(x) for x in data["recent_features"][:3])
+        implementations = normalize_implementations(
+            data.get("recent_implementations"),
+            fallback_summary=progress or None,
+        )
+        if not implementations and data.get("recent_features"):
+            implementations = normalize_implementations(data.get("recent_features"))
         return ProjectSummary(
-            progress_summary=progress or None,
+            progress_summary=None,
+            recent_implementations=implementations,
             recent_features=[],
-            in_progress=data.get("in_progress") or [],
-            completed=data.get("completed") or [],
-            blockers=data.get("blockers") or [],
+            in_progress=(data.get("in_progress") or [])[:3],
+            completed=(data.get("completed") or [])[:3],
+            blockers=(data.get("blockers") or [])[:3],
             suggested_lifecycle=lifecycle_enum,
             confidence=float(data.get("confidence", 0.6)),
             sources=sources,
@@ -159,13 +224,13 @@ class LLMSummarizer:
     ) -> ProjectSummary | None:
         if (
             previous
-            and previous.progress_summary
-            and not is_failure_progress_summary(previous.progress_summary)
+            and has_valid_progress(previous)
         ):
             return previous
         merged_sources = sources or (previous.sources if previous else [])
         return ProjectSummary(
             progress_summary=None,
+            recent_implementations=[],
             confidence=0.0,
             sources=merged_sources,
         )
@@ -201,14 +266,21 @@ class LLMSummarizer:
             resp.raise_for_status()
             return resp.json()["choices"][0]["message"]["content"]
 
-    def _call_llm(self, user_prompt: str, settings: Settings | None = None) -> str:
+    def _call_llm(
+        self,
+        user_prompt: str,
+        settings: Settings | None = None,
+        *,
+        system_prompt: str = SUMMARY_SYSTEM_PROMPT,
+        temperature: float = 0.2,
+    ) -> str:
         s = self._llm_settings(settings)
         if s.llm_provider == "ollama":
             url = self._request_url(s)
             payload = {
                 "model": s.llm_model,
                 "messages": [
-                    {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
                 "stream": False,
@@ -221,10 +293,10 @@ class LLMSummarizer:
         payload = {
             "model": s.llm_model,
             "messages": [
-                {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            "temperature": 0.2,
+            "temperature": temperature,
         }
         headers: dict[str, str] = {}
         if s.llm_api_key:
@@ -233,6 +305,27 @@ class LLMSummarizer:
             resp = client.post(url, json=payload, headers=headers)
             resp.raise_for_status()
             return resp.json()["choices"][0]["message"]["content"]
+
+    def _compress_implementations(self, candidates: list[str]) -> list[str]:
+        if len(candidates) <= 1:
+            return candidates[:3]
+        user_prompt = build_compress_user_prompt(candidates)
+        try:
+            raw = self._call_llm(
+                user_prompt,
+                system_prompt=COMPRESS_IMPLEMENTATIONS_SYSTEM_PROMPT,
+                temperature=0.1,
+            )
+            data = self._parse_json(raw)
+            if data:
+                compressed = normalize_implementations(
+                    data.get("recent_implementations")
+                )
+                if compressed:
+                    return compressed
+        except Exception as exc:
+            logger.warning("Compress implementations failed: %s", exc)
+        return candidates[:3]
 
     @staticmethod
     def _parse_json(text: str) -> dict[str, Any] | None:
@@ -251,9 +344,8 @@ class LLMSummarizer:
                     return None
         return None
 
-    @staticmethod
     def _merge_summaries(
-        old: ProjectSummary, new: ProjectSummary
+        self, old: ProjectSummary, new: ProjectSummary
     ) -> ProjectSummary:
         def merge_list(a: list[str], b: list[str], limit: int = 6) -> list[str]:
             seen: set[str] = set()
@@ -265,14 +357,23 @@ class LLMSummarizer:
                     out.append(key)
             return out[:limit]
 
-        progress = new.progress_summary or old.progress_summary
+        candidates = merge_implementation_candidates(old, new)
+        if candidates:
+            if len(candidates) >= 2:
+                implementations = self._compress_implementations(candidates)
+            else:
+                implementations = candidates[:3]
+        else:
+            implementations = list(old.recent_implementations)
+
         lifecycle = new.suggested_lifecycle or old.suggested_lifecycle
         confidence = max(new.confidence, old.confidence * 0.5)
         return ProjectSummary(
-            progress_summary=progress,
+            progress_summary=None,
+            recent_implementations=implementations,
             recent_features=[],
-            in_progress=merge_list(old.in_progress, new.in_progress, 4),
-            completed=merge_list(old.completed, new.completed, 4),
+            in_progress=merge_list(old.in_progress, new.in_progress, 3),
+            completed=[],
             blockers=merge_list(old.blockers, new.blockers, 3),
             suggested_lifecycle=lifecycle,
             confidence=confidence,

@@ -9,7 +9,7 @@ from open_vibers.config import AppConfig, get_config
 from open_vibers.db import Database, get_db
 from open_vibers.git_service import collect_git_snapshot
 from open_vibers.models import ProjectSummary, Tier
-from open_vibers.summarizer.llm import LLMSummarizer, is_failure_progress_summary
+from open_vibers.summarizer.llm import LLMSummarizer, has_valid_progress
 from open_vibers.session_discovery import has_git_repo
 
 logger = logging.getLogger(__name__)
@@ -22,7 +22,7 @@ def _apply_git_hints(summary: ProjectSummary | None, git) -> ProjectSummary | No
         summary.implemented_uncommitted = summary.completed[:3]
     if summary is None:
         return ProjectSummary(
-            progress_summary=f"工作区有 {git.uncommitted_count} 个未提交改动，会话摘要待 LLM 生成。",
+            recent_implementations=[],
             sources=["git"],
             confidence=0.3,
         )
@@ -85,12 +85,8 @@ def refresh_project(
                     latest_active = session.updated_at
 
     summarizer = LLMSummarizer(cfg, db)
-    has_valid_progress = bool(
-        project.summary
-        and project.summary.progress_summary
-        and not is_failure_progress_summary(project.summary.progress_summary)
-    )
-    missing_progress = not has_valid_progress
+    has_valid_progress_flag = has_valid_progress(project.summary)
+    missing_progress = not has_valid_progress_flag
     if summarizer.is_configured() and missing_progress and not new_messages:
         for adapter in adapters:
             for session in adapter.list_sessions_for_project(project.path):

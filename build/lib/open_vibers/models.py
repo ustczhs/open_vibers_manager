@@ -44,6 +44,7 @@ class SessionRef(BaseModel):
 
 class ProjectSummary(BaseModel):
     progress_summary: str | None = None
+    recent_implementations: list[str] = Field(default_factory=list)
     recent_features: list[str] = Field(default_factory=list)
     in_progress: list[str] = Field(default_factory=list)
     completed: list[str] = Field(default_factory=list)
