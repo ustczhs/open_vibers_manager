@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.pytest_cache/
+.coverage
+htmlcov/
+UNKNOWN.egg-info/
+
+# 本地配置（含 LLM 等敏感项走数据库，此文件仅服务端口等）
+config.yaml
+
+# setuptools / pip 构建产物
+build/
+dist/
+
+# PyInstaller release 产物
+*.tar.gz
+*.spec.bak
+open-vibers-manager-*/
+
+# IDE / 编辑器
+.idea/
+.vscode/
+*.swp
+*~

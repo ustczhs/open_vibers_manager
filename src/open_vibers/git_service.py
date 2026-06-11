@@ -7,6 +7,29 @@ from pathlib import Path
 from open_vibers.models import GitSnapshot
 
 
+def _parse_porcelain_paths(status: str) -> list[str]:
+    paths: list[str] = []
+    for line in status.splitlines():
+        line = line.rstrip("\n")
+        if len(line) < 4:
+            continue
+        path = line[3:].strip()
+        if path:
+            paths.append(path)
+    return paths
+
+
+def _collect_upstream_state(run) -> tuple[str | None, int, int, bool]:
+    upstream = run(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+    if not upstream:
+        return None, 0, 0, False
+    ahead_raw = run(["rev-list", "--count", f"{upstream}..HEAD"])
+    behind_raw = run(["rev-list", "--count", f"HEAD..{upstream}"])
+    ahead = int(ahead_raw) if ahead_raw and ahead_raw.isdigit() else 0
+    behind = int(behind_raw) if behind_raw and behind_raw.isdigit() else 0
+    return upstream, ahead, behind, True
+
+
 def collect_git_snapshot(
     repo_path: str,
     *,
@@ -45,12 +68,10 @@ def collect_git_snapshot(
         last_commit_msg = msg
 
     status = run(["status", "--porcelain"]) or ""
-    uncommitted_files = [
-        line[3:].strip()
-        for line in status.splitlines()
-        if line.strip()
-    ]
+    uncommitted_files = _parse_porcelain_paths(status)
     diff_stat = run(["diff", "--stat"]) or ""
+
+    upstream, ahead_count, behind_count, has_upstream = _collect_upstream_state(run)
 
     needs_commit_reminder = False
     if uncommitted_files:
@@ -72,6 +93,8 @@ def collect_git_snapshot(
         if (now - commit_time).total_seconds() > 24 * 3600:
             needs_commit_reminder = True
 
+    needs_push_reminder = has_upstream and ahead_count > 0
+
     return GitSnapshot(
         branch=branch,
         last_commit_at=last_commit_at,
@@ -80,4 +103,9 @@ def collect_git_snapshot(
         uncommitted_files=uncommitted_files[:20],
         diff_stat=diff_stat[:500] if diff_stat else None,
         needs_commit_reminder=needs_commit_reminder,
+        upstream=upstream,
+        ahead_count=ahead_count,
+        behind_count=behind_count,
+        has_upstream=has_upstream,
+        needs_push_reminder=needs_push_reminder,
     )

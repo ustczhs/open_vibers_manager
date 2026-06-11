@@ -53,6 +53,17 @@ def test_normalize_implementations():
     ]
 
 
+def test_merge_implementation_candidates_order_newest_first():
+    old = ProjectSummary(recent_implementations=["旧功能 A", "旧功能 B"])
+    new = ProjectSummary(recent_implementations=["最新功能"], completed=["次新功能"])
+    assert merge_implementation_candidates(old, new) == [
+        "最新功能",
+        "次新功能",
+        "旧功能 A",
+        "旧功能 B",
+    ]
+
+
 def test_merge_implementation_candidates():
     old = ProjectSummary(recent_implementations=["旧功能 A", "旧功能 B"])
     new = ProjectSummary(

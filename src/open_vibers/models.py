@@ -63,6 +63,11 @@ class GitSnapshot(BaseModel):
     uncommitted_files: list[str] = Field(default_factory=list)
     diff_stat: str | None = None
     needs_commit_reminder: bool = False
+    upstream: str | None = None
+    ahead_count: int = 0
+    behind_count: int = 0
+    has_upstream: bool = False
+    needs_push_reminder: bool = False
 
 
 class ProjectNote(BaseModel):

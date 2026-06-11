@@ -124,6 +124,16 @@ class Database:
             conn.execute(
                 "ALTER TABLE projects ADD COLUMN has_git INTEGER NOT NULL DEFAULT 1"
             )
+        git_cols = {row[1] for row in conn.execute("PRAGMA table_info(git_snapshots)")}
+        for name, ddl in (
+            ("upstream", "ALTER TABLE git_snapshots ADD COLUMN upstream TEXT"),
+            ("ahead_count", "ALTER TABLE git_snapshots ADD COLUMN ahead_count INTEGER NOT NULL DEFAULT 0"),
+            ("behind_count", "ALTER TABLE git_snapshots ADD COLUMN behind_count INTEGER NOT NULL DEFAULT 0"),
+            ("has_upstream", "ALTER TABLE git_snapshots ADD COLUMN has_upstream INTEGER NOT NULL DEFAULT 0"),
+            ("needs_push_reminder", "ALTER TABLE git_snapshots ADD COLUMN needs_push_reminder INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if name not in git_cols:
+                conn.execute(ddl)
 
     def get_settings(self) -> Settings:
         cfg = self.config
@@ -339,6 +349,7 @@ class Database:
             summary = summary_from_dict(json.loads(summary_row["content_json"]))
         git = None
         if git_row:
+            git_keys = git_row.keys()
             git = GitSnapshot(
                 branch=git_row["branch"],
                 last_commit_at=_parse_dt(git_row["last_commit_at"]),
@@ -347,6 +358,13 @@ class Database:
                 uncommitted_files=json.loads(git_row["uncommitted_files_json"]),
                 diff_stat=git_row["diff_stat"],
                 needs_commit_reminder=bool(git_row["needs_commit_reminder"]),
+                upstream=git_row["upstream"] if "upstream" in git_keys else None,
+                ahead_count=int(git_row["ahead_count"]) if "ahead_count" in git_keys else 0,
+                behind_count=int(git_row["behind_count"]) if "behind_count" in git_keys else 0,
+                has_upstream=bool(git_row["has_upstream"]) if "has_upstream" in git_keys else False,
+                needs_push_reminder=bool(git_row["needs_push_reminder"])
+                if "needs_push_reminder" in git_keys
+                else False,
             )
         note = None
         if note_row:
@@ -399,8 +417,9 @@ class Database:
                 "INSERT INTO git_snapshots("
                 "project_id, branch, last_commit_at, last_commit_msg, "
                 "uncommitted_count, uncommitted_files_json, diff_stat, "
-                "needs_commit_reminder, updated_at"
-                ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "needs_commit_reminder, upstream, ahead_count, behind_count, "
+                "has_upstream, needs_push_reminder, updated_at"
+                ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(project_id) DO UPDATE SET "
                 "branch=excluded.branch, last_commit_at=excluded.last_commit_at, "
                 "last_commit_msg=excluded.last_commit_msg, "
@@ -408,6 +427,10 @@ class Database:
                 "uncommitted_files_json=excluded.uncommitted_files_json, "
                 "diff_stat=excluded.diff_stat, "
                 "needs_commit_reminder=excluded.needs_commit_reminder, "
+                "upstream=excluded.upstream, ahead_count=excluded.ahead_count, "
+                "behind_count=excluded.behind_count, "
+                "has_upstream=excluded.has_upstream, "
+                "needs_push_reminder=excluded.needs_push_reminder, "
                 "updated_at=excluded.updated_at",
                 (
                     project_id,
@@ -418,6 +441,11 @@ class Database:
                     json.dumps(git.uncommitted_files, ensure_ascii=False),
                     git.diff_stat,
                     1 if git.needs_commit_reminder else 0,
+                    git.upstream,
+                    git.ahead_count,
+                    git.behind_count,
+                    1 if git.has_upstream else 0,
+                    1 if git.needs_push_reminder else 0,
                     _utcnow(),
                 ),
             )

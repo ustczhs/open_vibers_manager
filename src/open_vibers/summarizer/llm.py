@@ -10,6 +10,7 @@ import httpx
 from open_vibers.config import AppConfig, get_config
 from open_vibers.db import Database, get_db
 from open_vibers.models import Lifecycle, ProjectSummary, Settings
+from open_vibers.summarizer.code_changes import hints_to_fallback_implementation
 from open_vibers.summarizer.prompt import (
     COMPRESS_IMPLEMENTATIONS_SYSTEM_PROMPT,
     SUMMARY_SYSTEM_PROMPT,
@@ -52,6 +53,7 @@ def merge_implementation_candidates(
     old: ProjectSummary,
     new: ProjectSummary,
     *,
+    extra_hints: list[str] | None = None,
     limit: int = 8,
 ) -> list[str]:
     """累积新旧实现记录，新内容优先，去重后供压缩。"""
@@ -60,6 +62,7 @@ def merge_implementation_candidates(
     for item in (
         list(new.recent_implementations)
         + list(new.completed)
+        + list(extra_hints or [])
         + list(old.recent_implementations)
     ):
         text = str(item).strip()
@@ -158,9 +161,18 @@ class LLMSummarizer:
         previous_summary: ProjectSummary | None,
         native_recaps: list[str],
         sources: list[str],
+        *,
+        code_change_hints: list[str] | None = None,
+        prompt_messages: list[dict] | None = None,
     ) -> ProjectSummary | None:
         self.last_error = None
-        if not new_messages and not native_recaps:
+        hints = list(code_change_hints or [])
+        llm_messages = prompt_messages if prompt_messages is not None else new_messages
+        if (
+            not llm_messages
+            and not native_recaps
+            and not hints
+        ):
             return previous_summary
         if not self.is_configured():
             self.last_error = "LLM 未配置：请填写 Base URL、Model 和 API Key"
@@ -168,7 +180,11 @@ class LLMSummarizer:
 
         prev_dict = previous_summary.model_dump(mode="json") if previous_summary else None
         user_prompt = build_user_prompt(
-            project_path, new_messages, prev_dict, native_recaps
+            project_path,
+            llm_messages,
+            prev_dict,
+            native_recaps,
+            hints,
         )
         try:
             raw = self._call_llm(user_prompt)
@@ -179,6 +195,7 @@ class LLMSummarizer:
                     previous_summary, sources, "摘要解析失败，请稍后重试。"
                 )
             summary = self._summary_from_llm_data(data, sources)
+            summary = self._apply_code_change_fallback(summary, hints)
             if previous_summary:
                 summary = self._merge_summaries(previous_summary, summary)
             return summary
@@ -344,8 +361,25 @@ class LLMSummarizer:
                     return None
         return None
 
+    @staticmethod
+    def _apply_code_change_fallback(
+        summary: ProjectSummary, hints: list[str]
+    ) -> ProjectSummary:
+        if not hints:
+            return summary
+        if summary.recent_implementations or summary.completed:
+            return summary
+        fallback = hints_to_fallback_implementation(hints)
+        if not fallback:
+            return summary
+        return summary.model_copy(update={"completed": [fallback]})
+
     def _merge_summaries(
-        self, old: ProjectSummary, new: ProjectSummary
+        self,
+        old: ProjectSummary,
+        new: ProjectSummary,
+        *,
+        extra_hints: list[str] | None = None,
     ) -> ProjectSummary:
         def merge_list(a: list[str], b: list[str], limit: int = 6) -> list[str]:
             seen: set[str] = set()
@@ -357,14 +391,16 @@ class LLMSummarizer:
                     out.append(key)
             return out[:limit]
 
-        candidates = merge_implementation_candidates(old, new)
+        candidates = merge_implementation_candidates(old, new, extra_hints=extra_hints)
         if candidates:
             if len(candidates) >= 2:
-                implementations = self._compress_implementations(candidates)
+                compressed = self._compress_implementations(candidates)
+                implementations = compressed if compressed else candidates[:3]
             else:
                 implementations = candidates[:3]
         else:
             implementations = list(old.recent_implementations)
+        implementations = implementations[:3]
 
         lifecycle = new.suggested_lifecycle or old.suggested_lifecycle
         confidence = max(new.confidence, old.confidence * 0.5)

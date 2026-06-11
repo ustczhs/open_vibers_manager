@@ -9,10 +9,29 @@ from open_vibers.config import AppConfig, get_config
 from open_vibers.db import Database, get_db
 from open_vibers.git_service import collect_git_snapshot
 from open_vibers.models import ProjectSummary, Tier
+from open_vibers.summarizer.code_changes import (
+    build_code_change_hints,
+    summary_covers_hints,
+)
 from open_vibers.summarizer.llm import LLMSummarizer, has_valid_progress
 from open_vibers.session_discovery import has_git_repo
 
 logger = logging.getLogger(__name__)
+
+_RECENT_WINDOW = 50
+_HINT_SCAN_WINDOW = 200
+
+
+def _collect_recent_session_messages(
+    adapters, project_path: str, *, max_messages: int = _RECENT_WINDOW
+) -> list[dict]:
+    collected: list[dict] = []
+    for adapter in adapters:
+        for session in adapter.list_sessions_for_project(project_path):
+            messages, _ = adapter.extract_messages(session, "0")
+            for msg in messages:
+                collected.append({"role": msg.role, "text": msg.text})
+    return collected[-max_messages:]
 
 
 def _apply_git_hints(summary: ProjectSummary | None, git) -> ProjectSummary | None:
@@ -100,14 +119,53 @@ def refresh_project(
 
     result["sources"] = list(dict.fromkeys(sources))
 
+    git_preview = collect_git_snapshot(
+        project.path,
+        last_active_at=latest_active,
+    )
+    uncommitted_files = (
+        git_preview.uncommitted_files if git_preview else None
+    )
+
+    window_messages: list[dict] = []
+    hint_scan_messages: list[dict] = []
+    prompt_messages = new_messages
+    if not new_messages:
+        hint_scan_messages = _collect_recent_session_messages(
+            adapters, project.path, max_messages=_HINT_SCAN_WINDOW
+        )
+        window_messages = hint_scan_messages[-_RECENT_WINDOW:]
+        if hint_scan_messages:
+            preview_hints = build_code_change_hints(
+                hint_scan_messages,
+                uncommitted_files=uncommitted_files,
+            )
+            if preview_hints:
+                existing_text = " ".join(
+                    (project.summary.recent_implementations if project.summary else [])
+                    or []
+                )
+                if not summary_covers_hints(existing_text, preview_hints):
+                    prompt_messages = window_messages
+                    result["re_summarized_window"] = True
+
+    code_hints = build_code_change_hints(
+        new_messages or hint_scan_messages or window_messages,
+        uncommitted_files=uncommitted_files,
+    )
+
     summary = summarizer.summarize(
         project.path,
         new_messages,
         project.summary,
         native_recaps,
         result["sources"],
+        code_change_hints=code_hints,
+        prompt_messages=prompt_messages,
     )
-    if summarizer.is_configured() and (new_messages or native_recaps):
+    if summarizer.is_configured() and (
+        new_messages or native_recaps or code_hints or prompt_messages
+    ):
         result["llm_used"] = True
     if summarizer.last_error:
         result["llm_error"] = summarizer.last_error
@@ -116,7 +174,7 @@ def refresh_project(
         project.path,
         last_active_at=latest_active,
         completed_items=summary.completed if summary else None,
-    )
+    ) or git_preview
 
     summary = _apply_git_hints(summary, git)
 

@@ -262,7 +262,9 @@ main { padding: 1rem 1.5rem; max-width: 1280px; margin: 0 auto; }
 
 .pill.git-none { background: var(--git-none-bg); color: var(--git-none-fg); }
 .pill.git-dirty { background: var(--yellow-bg); color: var(--yellow); }
+.pill.git-ahead { background: #fff1c2; color: #9a6700; }
 .pill.git-clean { background: var(--green-bg); color: var(--green); }
+.pill.git-local { background: var(--pill-bg); color: var(--muted); }
 
 .pill.active { background: var(--green-bg); color: var(--green); }
 .pill.idle { color: var(--muted); }

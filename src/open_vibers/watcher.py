@@ -50,7 +50,11 @@ class SessionWatcher:
             path = Path(path_str)
             if path.exists():
                 observer.schedule(handler, str(path), recursive=True)
-        observer.start()
+        try:
+            observer.start()
+        except OSError as exc:
+            logger.warning("Session watcher disabled: %s", exc)
+            return
         self._observer = observer
         self._thread = threading.Thread(target=self._poll_loop, daemon=True)
         self._thread.start()

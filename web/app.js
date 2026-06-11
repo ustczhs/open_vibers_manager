@@ -21,7 +21,13 @@ function gitStatusPill(p) {
   if (p.git && p.git.uncommitted_count > 0) {
     return { cls: "git-dirty", label: `Git · 待提交 ${p.git.uncommitted_count}` };
   }
-  return { cls: "git-clean", label: "Git · 干净" };
+  if (p.git && p.git.ahead_count > 0) {
+    return { cls: "git-ahead", label: `Git · 待推送 ${p.git.ahead_count}` };
+  }
+  if (p.git && p.git.has_upstream) {
+    return { cls: "git-clean", label: "Git · 已同步" };
+  }
+  return { cls: "git-local", label: "Git · 仅本地" };
 }
 
 function formatNoteTime(iso) {
@@ -249,7 +255,9 @@ function renderProjectCard(p) {
   const card = el("div", "card");
   card.dataset.projectId = String(p.id);
   if (p.needs_focus) card.classList.add("focus");
-  if (p.git && p.git.needs_commit_reminder) card.classList.add("reminder");
+  if (p.git && (p.git.needs_commit_reminder || p.git.needs_push_reminder)) {
+    card.classList.add("reminder");
+  }
   if (refreshState.get(p.id)?.status === "refreshing") card.classList.add("refreshing");
 
   const body = el("div", "card-body");

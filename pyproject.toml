@@ -21,6 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+release = ["pyinstaller>=6.0"]
 
 [project.scripts]
 open-vibers = "open_vibers.main:main"

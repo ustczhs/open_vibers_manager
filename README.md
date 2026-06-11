@@ -48,6 +48,24 @@ open-vibers refresh
 
 **LLM 仅通过看板「设置」页配置**，保存在 `~/.local/share/open-vibers-manager/open_vibers.db`，不在 `config.yaml` 中。
 
+## Linux 可执行文件发布
+
+在 Ubuntu 上打包：
+
+```bash
+./scripts/build-linux.sh
+```
+
+产物：`dist/open-vibers-manager-<version>-linux-x86_64.tar.gz`
+
+解压后运行：
+
+```bash
+tar -xzf open-vibers-manager-0.1.0-linux-x86_64.tar.gz
+cd open-vibers-manager-0.1.0-linux-x86_64
+./open-vibers serve
+```
+
 ## 开发
 
 ```bash

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -80,10 +81,17 @@ class AppConfig:
 
     @property
     def web_dir(self) -> Path:
-        bundled = Path(__file__).resolve().parent / "web"
-        if bundled.is_dir():
-            return bundled
-        return Path(__file__).resolve().parent.parent.parent / "web"
+        candidates: list[Path] = []
+        if getattr(sys, "frozen", False):
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                candidates.append(Path(meipass) / "open_vibers" / "web")
+        candidates.append(Path(__file__).resolve().parent / "web")
+        candidates.append(Path(__file__).resolve().parent.parent.parent / "web")
+        for path in candidates:
+            if path.is_dir():
+                return path
+        return candidates[0]
 
 
 _config: AppConfig | None = None
