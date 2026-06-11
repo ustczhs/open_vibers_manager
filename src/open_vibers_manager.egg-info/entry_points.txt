@@ -1,0 +1,3 @@
+[console_scripts]
+open-vibers = open_vibers.main:main
+

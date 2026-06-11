@@ -1,0 +1,25 @@
+data_dir: ~/.local/share/open-vibers-manager
+
+server:
+  host: 127.0.0.1
+  port: 8765
+
+scan:
+  max_depth: 4
+
+watcher:
+  active_window_minutes: 15
+
+scheduler:
+  enabled: true
+  cron_hour: 20
+  cron_minute: 0
+
+actions:
+  terminal_command: "gnome-terminal --working-directory={path}"
+
+session_sources:
+  kiro: ~/.config/Kiro/User/globalStorage/kiro.kiroagent
+  cursor: ~/.cursor/projects
+  codex: ~/.codex/sessions
+  opencode: ~/.local/share/opencode/storage

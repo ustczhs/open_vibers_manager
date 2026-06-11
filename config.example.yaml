@@ -1,0 +1,29 @@
+# Copy to config.yaml and adjust paths for your machine.
+
+data_dir: ~/.local/share/open-vibers-manager
+
+server:
+  host: 127.0.0.1
+  port: 8765
+
+scan:
+  max_depth: 4
+
+watcher:
+  active_window_minutes: 15
+
+scheduler:
+  enabled: true
+  cron_hour: 20
+  cron_minute: 0
+
+actions:
+  terminal_command: "gnome-terminal --working-directory={path}"
+
+# LLM 请在看板「设置」页配置，保存在本地数据库 open_vibers.db
+
+session_sources:
+  kiro: ~/.config/Kiro/User/globalStorage/kiro.kiroagent
+  cursor: ~/.cursor/projects
+  codex: ~/.codex/sessions
+  opencode: ~/.local/share/opencode/storage

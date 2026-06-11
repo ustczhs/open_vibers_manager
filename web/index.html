@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Open Vibers Manager</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="header">
+    <h1>Open Vibers Manager</h1>
+    <nav>
+      <button id="btn-dashboard" class="nav active">看板</button>
+      <button id="btn-settings" class="nav">设置</button>
+      <button id="btn-scan" class="nav-action">扫描工程</button>
+      <button id="btn-refresh-all" class="nav-action">全部刷新</button>
+    </nav>
+  </header>
+
+  <main id="dashboard-view">
+    <div class="tier-tabs">
+      <button type="button" class="tier-tab active" data-tier="white">
+        白名单 <span class="badge" id="count-white">0</span>
+      </button>
+      <button type="button" class="tier-tab" data-tier="gray">
+        灰名单 <span class="badge" id="count-gray">0</span>
+      </button>
+      <button type="button" class="tier-tab" data-tier="black">
+        黑名单 <span class="badge" id="count-black">0</span>
+      </button>
+    </div>
+    <div class="cards" id="cards-list"></div>
+    <p id="empty-list" class="empty-hint hidden">当前列表为空</p>
+  </main>
+
+  <main id="settings-view" class="hidden">
+    <section class="settings-panel">
+      <h2>扫描目录</h2>
+      <p class="muted">点击「选择目录」打开文件夹对话框，确认后自动添加；也可手动输入路径后点「添加」。</p>
+      <div class="row">
+        <input type="text" id="scan-root-input" placeholder="/home/you/code" />
+        <button type="button" id="btn-pick-root">选择目录</button>
+        <button type="button" id="btn-add-root">添加</button>
+      </div>
+      <ul id="scan-roots-list"></ul>
+    </section>
+    <section class="settings-panel">
+      <h2>定时任务</h2>
+      <label><input type="checkbox" id="scheduler-enabled" /> 启用每日刷新</label>
+      <label>时间 <input type="number" id="cron-hour" min="0" max="23" /> :
+        <input type="number" id="cron-minute" min="0" max="59" /></label>
+      <label>活跃窗口（分钟） <input type="number" id="active-window" min="1" /></label>
+    </section>
+    <section class="settings-panel">
+      <h2>终端命令</h2>
+      <input type="text" id="terminal-cmd" class="wide" />
+    </section>
+    <section class="settings-panel">
+      <p class="muted">LLM 与其它运行设置均保存在本地数据库（<code>open_vibers.db</code>），不会写入 config.yaml。修改后无需重启服务。</p>
+      <h2>LLM</h2>
+      <p class="muted">Base URL 填 OpenAI 兼容根路径，例如 <code>http://host:8091/v1</code>（不要带 /chat/completions）</p>
+      <label>Provider
+        <select id="llm-provider">
+          <option value="openai_compatible">OpenAI Compatible</option>
+          <option value="ollama">Ollama</option>
+        </select>
+      </label>
+      <label>Base URL <input type="text" id="llm-base-url" class="wide" placeholder="http://host:8091/v1" /></label>
+      <label>API Key <input type="password" id="llm-api-key" class="wide" placeholder="内网可留空或填任意值" /></label>
+      <label>Model <input type="text" id="llm-model" placeholder="qwen3.5-9b" /></label>
+      <div class="row">
+        <button type="button" id="btn-test-llm">测试 LLM 连接</button>
+        <span id="llm-test-result" class="muted"></span>
+      </div>
+    </section>
+    <button id="btn-save-settings">保存设置</button>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
