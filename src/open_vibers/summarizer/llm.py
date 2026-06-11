@@ -11,6 +11,11 @@ from open_vibers.config import AppConfig, get_config
 from open_vibers.db import Database, get_db
 from open_vibers.models import Lifecycle, ProjectSummary, Settings
 from open_vibers.summarizer.code_changes import hints_to_fallback_implementation
+from open_vibers.summarizer.localize import (
+    LOCALIZE_SYSTEM_PROMPT,
+    build_localize_user_prompt,
+    items_need_localization,
+)
 from open_vibers.summarizer.prompt import (
     COMPRESS_IMPLEMENTATIONS_SYSTEM_PROMPT,
     SUMMARY_SYSTEM_PROMPT,
@@ -195,6 +200,7 @@ class LLMSummarizer:
                     previous_summary, sources, "摘要解析失败，请稍后重试。"
                 )
             summary = self._summary_from_llm_data(data, sources)
+            summary = self._ensure_chinese_summary(summary)
             summary = self._apply_code_change_fallback(summary, hints)
             if previous_summary:
                 summary = self._merge_summaries(previous_summary, summary)
@@ -339,10 +345,74 @@ class LLMSummarizer:
                     data.get("recent_implementations")
                 )
                 if compressed:
-                    return compressed
+                    return self._ensure_chinese_phrases(compressed)
         except Exception as exc:
             logger.warning("Compress implementations failed: %s", exc)
         return candidates[:3]
+
+    def _localize_phrases(self, items: list[str]) -> list[str] | None:
+        if not items:
+            return items
+        user_prompt = build_localize_user_prompt(items)
+        try:
+            raw = self._call_llm(
+                user_prompt,
+                system_prompt=LOCALIZE_SYSTEM_PROMPT,
+                temperature=0.1,
+            )
+            data = self._parse_json(raw)
+            if not data:
+                return None
+            localized = [
+                str(item).strip()
+                for item in (data.get("items") or [])
+                if str(item).strip()
+            ]
+            if len(localized) != len(items):
+                logger.warning(
+                    "Localize phrase count mismatch: %d vs %d",
+                    len(localized),
+                    len(items),
+                )
+                return None
+            return localized
+        except Exception as exc:
+            logger.warning("Localize phrases failed: %s", exc)
+            return None
+
+    def _ensure_chinese_phrases(self, items: list[str]) -> list[str]:
+        if not items or not items_need_localization(items):
+            return items
+        if not self.is_configured():
+            return items
+        localized = self._localize_phrases(items)
+        return localized or items
+
+    def _ensure_chinese_summary(self, summary: ProjectSummary) -> ProjectSummary:
+        fields: dict[str, list[str]] = {
+            "recent_implementations": list(summary.recent_implementations),
+            "in_progress": list(summary.in_progress),
+            "blockers": list(summary.blockers),
+            "completed": list(summary.completed),
+        }
+        indexed: list[tuple[str, int, str]] = []
+        texts: list[str] = []
+        for name, items in fields.items():
+            for index, item in enumerate(items):
+                text = item.strip()
+                if text:
+                    indexed.append((name, index, text))
+                    texts.append(text)
+        if not texts or not items_need_localization(texts):
+            return summary
+        if not self.is_configured():
+            return summary
+        localized = self._localize_phrases(texts)
+        if not localized:
+            return summary
+        for (name, index, _), text in zip(indexed, localized):
+            fields[name][index] = text
+        return summary.model_copy(update=fields)
 
     @staticmethod
     def _parse_json(text: str) -> dict[str, Any] | None:
@@ -404,15 +474,18 @@ class LLMSummarizer:
 
         lifecycle = new.suggested_lifecycle or old.suggested_lifecycle
         confidence = max(new.confidence, old.confidence * 0.5)
-        return ProjectSummary(
-            progress_summary=None,
-            recent_implementations=implementations,
-            recent_features=[],
-            in_progress=merge_list(old.in_progress, new.in_progress, 3),
-            completed=[],
-            blockers=merge_list(old.blockers, new.blockers, 3),
-            suggested_lifecycle=lifecycle,
-            confidence=confidence,
-            sources=list(dict.fromkeys(new.sources + old.sources)),
-            implemented_uncommitted=new.implemented_uncommitted or old.implemented_uncommitted,
+        return self._ensure_chinese_summary(
+            ProjectSummary(
+                progress_summary=None,
+                recent_implementations=implementations,
+                recent_features=[],
+                in_progress=merge_list(old.in_progress, new.in_progress, 3),
+                completed=[],
+                blockers=merge_list(old.blockers, new.blockers, 3),
+                suggested_lifecycle=lifecycle,
+                confidence=confidence,
+                sources=list(dict.fromkeys(new.sources + old.sources)),
+                implemented_uncommitted=new.implemented_uncommitted
+                or old.implemented_uncommitted,
+            )
         )

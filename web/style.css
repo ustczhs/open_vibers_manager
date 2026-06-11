@@ -16,6 +16,8 @@
   --nav-action-bg: #eaeef2;
   --git-none-bg: #eaeef2;
   --git-none-fg: #656d76;
+  --git-dirty-bg: #f7c8f7;
+  --git-dirty-fg: #312723;
   --focus-bg: #e8f4fc;
   --focus-border: #80c6ff;
 }
@@ -261,7 +263,7 @@ main { padding: 1rem 1.5rem; max-width: 1280px; margin: 0 auto; }
 }
 
 .pill.git-none { background: var(--git-none-bg); color: var(--git-none-fg); }
-.pill.git-dirty { background: var(--yellow-bg); color: var(--yellow); }
+.pill.git-dirty { background: var(--git-dirty-bg); color: var(--git-dirty-fg); }
 .pill.git-ahead { background: #fff1c2; color: #9a6700; }
 .pill.git-clean { background: var(--green-bg); color: var(--green); }
 .pill.git-local { background: var(--pill-bg); color: var(--muted); }
